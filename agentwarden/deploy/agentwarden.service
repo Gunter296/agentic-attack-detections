@@ -1,5 +1,5 @@
 # Theo dõi log và áp luật chặn. Bản này dành cho backend nftables, chạy bằng tài khoản riêng chỉ có quyền CAP_NET_ADMIN.
-# Với backend nginx: đổi User=root và bỏ hai dòng Capability, vì reload nginx cần quyền root.
+# Với backend nginx hoặc apache: cài thêm deploy/web/agentwarden-web.conf.
 [Unit]
 Description=AgentWarden watch
 After=network-online.target nftables.service nginx.service

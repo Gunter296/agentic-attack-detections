@@ -15,7 +15,8 @@ Công cụ chạy được đi kèm là [AgentWarden](../../agentwarden/README.m
 | 3 | [Các framework hoạt động ra sao](03-cac-framework.md) | Một AI attacker vận hành thế nào, phân tích 8 framework chính |
 | 3b | [Danh mục 80 framework](03b-danh-muc-80-framework.md) | Tra cứu nhanh từng framework |
 | 4 | [Vận hành và kiểm thử](04-van-hanh-va-kiem-thu.md) | Lệnh để thử, triển khai, thêm rule |
-| 5 | [AgentWarden](../../agentwarden/README.md) | Công cụ phát hiện và ngăn chặn |
+| 5 | [AgentWarden đứng ở đâu](05-vi-tri-va-cau-hinh.md) | Sơ đồ đường đi của gói tin, cấu hình cho từng kiểu hệ thống |
+| 6 | [AgentWarden](../../agentwarden/README.md) | Công cụ phát hiện và ngăn chặn |
 
 ## Thứ tự đọc
 

@@ -10,7 +10,7 @@
 | Hành vi | Từng rule rời, cho từng SIEM | 17 phát hiện chạy sẵn (B00–B16), 3 trong đó repo chưa có |
 | Trả lời "có phải AI không?" | Không | Điểm AI, tách khỏi điểm nguy hiểm |
 | Bẫy | Trong kế hoạch | Có, 5 mức bằng chứng |
-| Phản ứng | WAF, drop thủ công | Tự chặn qua nftables hoặc nginx (mặc định tắt), webhook |
+| Phản ứng | WAF, drop thủ công | Tự chặn qua nftables, nginx hoặc Apache (mặc định tắt), webhook |
 | Giao diện | Không | Dashboard web: xem sự cố, chặn, gỡ chặn, nhật ký |
 | Hướng dẫn xử lý | Trong kế hoạch | Có trong từng sự cố |
 
@@ -148,9 +148,11 @@ Mặc định AgentWarden **không đụng tới firewall**, chỉ ghi danh sác
 
 | Mức | Việc |
 |---|---|
-| `off` | Ghi `blocklist.txt`, `nginx-deny.conf`, `nftables.nft` để bạn tự nạp |
+| `off` | Ghi `blocklist.txt`, `nginx-deny.conf`, `apache-deny.conf`, `nftables.nft` để bạn tự nạp |
 | `dry-run` | Như trên, và ghi vào nhật ký việc sẽ làm. **Hãy ở mức này vài tuần** |
-| `on` | `watch` tự nạp vào nftables hoặc nginx |
+| `on` | `watch` tự nạp vào nftables, nginx hoặc Apache |
+
+**Có sẵn cấu hình cho từng kiểu hệ thống, kèm sơ đồ:** [AgentWarden đứng ở đâu](../docs/vi/05-vi-tri-va-cau-hinh.md).
 
 ```yaml
 state: /var/lib/agentwarden
@@ -161,6 +163,7 @@ enforce: {mode: dry-run, backend: nftables}
 
 - **nftables** bỏ gói tin ở mức IP. Dùng bảng riêng `inet agentwarden`, không đụng luật khác; bị ai đó xoá thì được nạp lại trong khoảng một phút. **Không dùng khi web đứng sau CDN hay load balancer**: firewall chỉ thấy IP của CDN.
 - **nginx** trả 403. Thêm `include /var/lib/agentwarden/nginx-deny.conf;` vào khối `http`. Sau CDN thì dùng backend này cùng `real_ip` của nginx. nginx không biết thời hạn, nên mục chặn chỉ hết hạn khi `watch` đang chạy.
+- **apache** cũng trả 403 và cũng cần `watch` chạy để hết hạn. Thêm `Include /var/lib/agentwarden/apache-deny.conf` vào từng `<VirtualHost>`, cần `mod_rewrite`.
 
 ### Khi nào một IP bị chặn tự động
 
@@ -213,6 +216,8 @@ sudo systemctl enable --now agentwarden agentwarden-dashboard
 sudo cat /var/lib/agentwarden/dashboard-password
 ```
 
+Backend nginx hoặc apache cần quyền root để nạp lại web server: cài thêm [`deploy/web/agentwarden-web.conf`](deploy/web/agentwarden-web.conf).
+
 ## Kiểm thử
 
 ```bash
@@ -227,6 +232,7 @@ python3 -m unittest discover -s tests
 | `eve.json` do Suricata 7.0.3 sinh từ pcap mẫu ARTEX | Nhận ra ARTEX, chỉ đề xuất chặn IP bên ngoài |
 | JSON bị phá hỏng từng trường | Không làm dừng engine |
 | Chặn thật giữa hai network namespace, nftables và nginx | IP tấn công bị cắt, khách khác vẫn vào được, gỡ từ dashboard có hiệu lực, luật bị xoá được nạp lại |
+| 7 cấu hình có chặn trong `deploy/configs`, với nginx, Apache, Suricata thật trong mạng ảo | Đều chặn đúng IP thật sau proxy, không chặn IP giả trong header |
 | Dashboard trong Chromium | Chặn, gỡ, tự làm mới; không lỗi console, không tràn trang ở 390 px |
 | Tốc độ, một nhân CPU của máy thử | Khoảng 10.800 dòng/giây; 7.200 khi bị một nguồn dội |
 

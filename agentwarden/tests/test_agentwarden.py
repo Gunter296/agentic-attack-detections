@@ -467,6 +467,35 @@ class EnforceTests(unittest.TestCase):
         for text, want in (("off", "off"), ("on", "on"), ("dry-run", "dry-run")):
             self.assertEqual(Config(yaml.safe_load(f"{{allowlist: [], trusted_proxies: [], enforce: {{mode: {text}}}}}")).enforce["mode"], want)
 
+    def test_files_to_include_exist_before_the_first_block(self):
+        store, _ = self.make(backend="apache")
+        store.prepare()
+        self.assertNotIn("Rewrite", (self.dir / "apache-deny.conf").read_text())      # an unconditional rule would refuse everybody
+        self.assertNotIn("deny ", (self.dir / "nginx-deny.conf").read_text())
+        store.block("203.0.113.9", "cli")
+        (self.dir / "apache-deny.conf").unlink()                                      # a folder from a version without Apache
+        store.prepare()
+        self.assertIn("RewriteCond %{REMOTE_ADDR} =203.0.113.9\nRewriteRule ^ - [F]", (self.dir / "apache-deny.conf").read_text())
+        store.block("2001:db8::9", "cli")
+        self.assertIn("=2001:db8::9 [OR]\n", (self.dir / "apache-deny.conf").read_text())
+
+    def test_apache_must_read_the_file(self):
+        store, e = self.make(backend="apache")
+        calls = []
+        e.run = lambda *a: calls.append(a[1:]) or ""
+        with self.assertRaisesRegex(EnforceError, "VirtualHost"):
+            e.sync(strict=True)
+        e.run = lambda *a: calls.append(a[1:]) or f"  (4) {(self.dir / 'apache-deny.conf').resolve()}"
+        self.assertTrue(e.sync(strict=True))
+        self.assertEqual(calls[-1], ("graceful",))
+
+    def test_every_shipped_config_loads(self):
+        files = sorted((Path(__file__).parents[1] / "deploy" / "configs").glob("*.yaml"))
+        self.assertEqual(len(files), 8)
+        for f in files:
+            with self.subTest(f.name):
+                self.assertNotEqual(Config.load(f).enforce["mode"], "on")             # nobody blocks by copying a file
+
     def test_nftables_loads_only_when_something_changed(self):
         store, e = self.make()
         self.assertTrue(e.sync(T))

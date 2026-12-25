@@ -1,0 +1,12 @@
+# Chỉ phát hiện và báo, không chặn: log cloud (AWS, Entra ID, Okta), log tiến trình (Sysmon), máy Windows, hoặc khi bạn mới thử.
+# Chạy: agentwarden -c FILE watch cloudtrail.jsonl sysmon.json      hoặc      agentwarden -c FILE scan LOG --html baocao.html
+trusted_proxies: []
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+servers: []                 # thêm máy chủ của bạn để bật phát hiện "máy chủ gọi API mô hình AI"
+state: ./agentwarden-state
+response:
+  webhook: null             # ví dụ https://hooks.slack.com/services/...
+  webhook_min_severity: high
+enforce:
+  mode: off

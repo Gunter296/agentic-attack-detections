@@ -1,9 +1,10 @@
-"""Loads the blocklist into nftables or nginx. Off unless the config turns it on.
+"""Loads the blocklist into nftables, nginx or Apache. Off unless the config turns it on.
 
   off       only the files are written
   dry-run   as off, and the audit log says what would have been loaded
   on        nftables: replaces the table inet agentwarden, in one transaction, and touches no other table
             nginx:    checks that nginx reads nginx-deny.conf and that its configuration is valid, then reloads it
+            apache:   the same with apache-deny.conf
 
 Commands are fixed argument lists. No shell is involved and nothing from a log reaches one: the files hold only addresses that
 went through the ipaddress module.
@@ -17,12 +18,15 @@ SLACK = 600                              # seconds a moved expiry may lag in the
 CHECK = 60                               # seconds between checks that nobody flushed the table
 
 
+PATH = os.environ.get("PATH", "") + ":/usr/sbin:/sbin:/usr/local/sbin"
+
+
 class EnforceError(RuntimeError):
     pass
 
 
 def run(*argv):
-    path = shutil.which(argv[0], path=os.environ.get("PATH", "") + ":/usr/sbin:/sbin:/usr/local/sbin")
+    path = shutil.which(argv[0], path=PATH)
     if not path:
         raise EnforceError(f"không tìm thấy lệnh {argv[0]}")
     try:
@@ -42,7 +46,7 @@ class Enforcer:
     def _stale(self, blocks, now):
         if self.applied is None or set(blocks) != set(self.applied):
             return True
-        if self.backend == "nginx":                                  # nginx knows no expiry: only the set of addresses matters
+        if self.backend != "nftables":                               # web servers know no expiry: only the set of addresses matters
             return False
         return any(b["until"] - self.applied[a] > SLACK or self.applied[a] <= now or self.applied[a] - b["until"] > 1 for a, b in blocks.items())
 
@@ -52,6 +56,12 @@ class Enforcer:
             if f"# configuration file {target}:" not in self.run("nginx", "-T"):         # -T also tests the configuration
                 raise EnforceError(f"nginx chưa đọc file chặn, hãy thêm vào khối http: include {target};")
             self.run("nginx", "-s", "reload")
+        elif self.backend == "apache":
+            target, control = str((self.store.dir / "apache-deny.conf").resolve()), "apache2ctl" if shutil.which("apache2ctl", path=PATH) else "apachectl"
+            self.run(control, "-t")
+            if target not in self.run(control, "-t", "-D", "DUMP_INCLUDES"):
+                raise EnforceError(f"Apache chưa đọc file chặn, hãy thêm vào từng <VirtualHost>: Include {target}")
+            self.run(control, "graceful")
         else:
             from .state import render_nft
             from .respond import write_atomic

@@ -117,6 +117,7 @@ def cmd_watch(args, cfg):
     store = Store(cfg, folder) if folder else None
     enforcer = Enforcer(cfg, store) if store else None
     if enforcer:
+        store.prepare()
         enforcer.sync(strict=True)                            # a firewall that cannot be loaded should stop the start, not surprise you later
     tails, told, stop = [Tail(p, args.from_start) for p in args.files], {}, []
     for name in (signal.SIGINT, signal.SIGTERM):
@@ -186,7 +187,9 @@ def open_store(args, cfg):
     folder = args.state or cfg.state
     if not folder:
         raise ConfigError("cần --state DIR hoặc mục state trong cấu hình")
-    return Store(cfg, folder)
+    store = Store(cfg, folder)
+    store.prepare()
+    return store
 
 
 def settle(store, cfg):

@@ -1,0 +1,11 @@
+# nginx đứng sau load balancer (AWS ALB, HAProxy, nginx khác). Cần thêm deploy/web/nginx-load-balancer.conf.
+# Chạy: agentwarden -c FILE watch /var/log/nginx/access.log
+site: shop.example          # SỬA
+trusted_proxies: [10.0.0.0/16]      # SỬA: dải mạng của load balancer, giống trong file nginx
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+
+state: /var/lib/agentwarden
+enforce:
+  mode: dry-run             # đổi thành on khi đã xem nhật ký vài tuần
+  backend: nginx

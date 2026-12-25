@@ -1,7 +1,7 @@
 """The state folder: who is blocked, who must not be, and who changed it. `watch`, the command line and the dashboard all work
 on these files under one lock, so each sees what the others did, and the dashboard needs no right to touch the firewall.
 
-  blocklist.json   address -> until, since, by, reason          blocklist.txt, nginx-deny.conf, nftables.nft: the same, to load
+  blocklist.json   address -> until, since, by, reason          blocklist.txt, nginx-deny.conf, apache-deny.conf, nftables.nft: the same, to load
   control.json     automation paused or not, and exemptions     audit.jsonl: every change
   status.json      written by watch: alive, mode, last error    incidents.json: written by watch, read by the dashboard
 """
@@ -48,6 +48,19 @@ def render_nft(blocks, now):
     return "\n".join(lines)
 
 
+LOADED = ("blocklist.txt", "nginx-deny.conf", "apache-deny.conf", "nftables.nft")
+
+
+def render_apache(blocks):
+    """mod_rewrite, because a Require in an included file would replace the access rules the site already has."""
+    rows = sorted(blocks)
+    head = "# Include trong từng <VirtualHost>, trước các luật rewrite khác. Cần mod_rewrite\n"
+    if not rows:                                                      # a rule without conditions would refuse everybody
+        return head
+    conditions = [f"RewriteCond %{{REMOTE_ADDR}} ={a}" for a in rows]
+    return head + "RewriteEngine On\n" + " [OR]\n".join(conditions) + "\nRewriteRule ^ - [F]\n"
+
+
 def no_follow(path, flags):
     """The folder may belong to a less trusted account than ours: do not write through a link it left there."""
     return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o640)
@@ -76,10 +89,11 @@ class Store:
             before = json.dumps([self._read("blocklist.json", None), self._read("control.json", None)], sort_keys=True)
             notes = []
             yield blocks, control, notes
-            if json.dumps([blocks, control], sort_keys=True) != before:
+            if json.dumps([blocks, control], sort_keys=True) != before or not all((self.dir / n).exists() for n in LOADED):
                 rows = sorted(blocks)
                 write_atomic(self.dir / "blocklist.txt", "".join(f"{a}\n" for a in rows))
                 write_atomic(self.dir / "nginx-deny.conf", "# include trong khối http hoặc server, rồi nginx -s reload\n" + "".join(f"deny {a};\n" for a in rows))
+                write_atomic(self.dir / "apache-deny.conf", render_apache(blocks))
                 write_atomic(self.dir / "nftables.nft", render_nft(blocks, now))
                 write_atomic(self.dir / "control.json", json.dumps(control, ensure_ascii=False, indent=1))
                 write_atomic(self.dir / "blocklist.json", json.dumps(blocks, ensure_ascii=False, indent=1))
@@ -90,6 +104,11 @@ class Store:
                 with open(log, "a", encoding="utf-8", opener=no_follow) as f:
                     f.writelines(json.dumps({"ts": round(now, 1), **n}, ensure_ascii=False) + "\n" for n in notes)
             self._hand_over()
+
+    def prepare(self):
+        """The web server includes a file from here and does not start without it, so the files exist from the first run on."""
+        with self._change(time.time()):
+            pass
 
     def _hand_over(self):
         """Files root makes in a service account's folder go to that account, or the service could not change them again."""

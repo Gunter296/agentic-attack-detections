@@ -59,8 +59,8 @@ class Config:
         self.response = {**SCHEMA["response"], **(raw.get("response") or {})}
         self.state = raw.get("state")
         self.enforce = {**SCHEMA["enforce"], **(raw.get("enforce") or {})}
-        if self.enforce["mode"] not in MODES or self.enforce["backend"] not in ("nftables", "nginx"):
-            raise ConfigError("enforce.mode là off, dry-run hoặc on; enforce.backend là nftables hoặc nginx")
+        if self.enforce["mode"] not in MODES or self.enforce["backend"] not in ("nftables", "nginx", "apache"):
+            raise ConfigError("enforce.mode là off, dry-run hoặc on; enforce.backend là nftables, nginx hoặc apache")
         self.enforce["mode"] = MODES[self.enforce["mode"]]
         if self.enforce["mode"] == "on":
             # Behind a proxy that is not named here, every visitor carries the proxy's address, and blocking it closes the site
