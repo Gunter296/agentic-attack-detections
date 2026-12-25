@@ -60,33 +60,38 @@ main{max-width:980px;margin:0 auto;padding:32px 16px 64px}h1{font-size:26px;marg
 article{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px 20px;margin-top:16px}
 header{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline;justify-content:space-between}
 .bars{display:grid;grid-template-columns:auto 1fr auto;gap:6px 12px;align-items:center;margin:14px 0;max-width:460px}
-.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden}.bar i{display:block;height:100%}
-.r{background:var(--risk)}.a{background:var(--ai)}b.n{font-variant-numeric:tabular-nums}
+.bar{display:block;width:100%;height:8px;border-radius:4px;background:var(--track)}
+.r{fill:var(--risk)}.a{fill:var(--ai)}b.n{font-variant-numeric:tabular-nums}
 details{border-top:1px solid var(--line);padding:8px 0}summary{cursor:pointer}
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 14px;margin:8px 0;font-size:13px}dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere;font-family:ui-monospace,monospace}
 ul{margin:6px 0;padding-left:20px}code{font-family:ui-monospace,monospace;font-size:13px;overflow-wrap:anywhere}
 """
 
 
-def as_html(incidents, cfg, stats, title="Báo cáo AgentWarden", limit=300):
+def card(d, addresses, reason, foot=""):
+    """One incident, from Incident.as_dict() or from the JSON report. `foot` is trusted HTML."""
     e = lambda v, n=300: html.escape(clean(v, n))   # noqa: E731
-    cards = []
-    for i in incidents[:limit]:
-        d = i.as_dict()
-        addresses, reason = decide(i, cfg)
-        rows = []
-        for f in d["findings"]:
-            pairs = "".join(f"<dt>{e(k, 40)}</dt><dd>{e(v)}</dd>" for k, v in f["evidence"].items() if v not in ("", None))
-            todo = "".join(f"<li>{html.escape(s)}</li>" for s in steps(f["id"], f["layer"]))
-            rows.append(f"<details><summary>{e(f['title'])} <span class=soft>· {e(f['id'].split(':')[0])} · {f['confidence']} · ×{f['count']} · {when(f['first'])[11:]}</span></summary>"
-                        f"<dl>{pairs}<dt>ATT&amp;CK</dt><dd>{e(', '.join(f['techniques']) or '-')}</dd></dl>{'<ul>' + todo + '</ul>' if todo else ''}</details>")
-        who = ", ".join(f"<code>{e(x, 90)}</code>" for x in d["entities"][:12]) + (f" và {len(d['entities']) - 12} đối tượng khác" if len(d["entities"]) > 12 else "")
-        cards.append(
-            f"<article><header><h2>{i.id} · {SEVERITY[i.severity]} · {VERDICTS[i.verdict]}</h2><span class=soft>{when(i.first)} → {when(i.last)} UTC</span></header>"
-            + (f"<div>Framework: <b>{e(', '.join(i.frameworks[:6]))}</b></div>" if i.frameworks else "")
-            + f"<div class=bars><span>Nguy hiểm</span><span class=bar><i class=r style='width:{i.risk}%'></i></span><b class=n>{i.risk}</b>"
-              f"<span>Khả năng là AI</span><span class=bar><i class=a style='width:{i.ai}%'></i></span><b class=n>{i.ai}</b></div>"
-              f"<p>{who}</p>{''.join(rows)}<p class=soft>" + (f"Đề xuất chặn: <code>{e(', '.join(addresses))}</code>" if addresses else f"Không chặn tự động: {e(reason)}") + "</p></article>")
+    rows = []
+    for f in d["findings"]:
+        pairs = "".join(f"<dt>{e(k, 40)}</dt><dd>{e(v)}</dd>" for k, v in f["evidence"].items() if v not in ("", None))
+        todo = "".join(f"<li>{html.escape(s)}</li>" for s in steps(f["id"], f["layer"]))
+        rows.append(f"<details><summary>{e(f['title'])} <span class=soft>· {e(f['id'].split(':')[0])} · {e(f['confidence'])} · ×{int(f['count'])} · {when(f['first'])[11:]}</span></summary>"
+                    f"<dl>{pairs}<dt>ATT&amp;CK</dt><dd>{e(', '.join(f['techniques']) or '-')}</dd></dl>{'<ul>' + todo + '</ul>' if todo else ''}</details>")
+    who = ", ".join(f"<code>{e(x, 90)}</code>" for x in d["entities"][:12]) + (f" và {len(d['entities']) - 12} đối tượng khác" if len(d["entities"]) > 12 else "")
+    risk, ai = int(d["risk"]), int(d["ai_likelihood"])
+    return (f"<article><header><h2>{e(d['id'])} · {SEVERITY[d['severity']]} · {VERDICTS[d['verdict']]}</h2><span class=soft>{when(d['first'])} → {when(d['last'])} UTC</span></header>"
+            + (f"<div>Framework: <b>{e(', '.join(d['frameworks'][:6]))}</b></div>" if d["frameworks"] else "")
+            + f"<div class=bars><span>Nguy hiểm</span>{bar('r', risk)}<b class=n>{risk}</b><span>Khả năng là AI</span>{bar('a', ai)}<b class=n>{ai}</b></div>"
+            + f"<p>{who}</p>{''.join(rows)}<p class=soft>" + (f"Đề xuất chặn: <code>{e(', '.join(addresses))}</code>" if addresses else f"Không chặn tự động: {e(reason)}") + f"</p>{foot}</article>")
+
+
+def bar(kind, value):
+    """A meter as SVG: the dashboard's content policy allows no inline styles."""
+    return f"<svg class=bar viewBox='0 0 100 1' preserveAspectRatio=none aria-hidden=true><rect class={kind} width={value} height=1 /></svg>"
+
+
+def as_html(incidents, cfg, stats, title="Báo cáo AgentWarden", limit=300):
+    cards = [card(i.as_dict(), *decide(i, cfg)) for i in incidents[:limit]]
     more = f"<p class=soft>Còn {len(incidents) - limit} sự cố không hiển thị, xem bản JSON.</p>" if len(incidents) > limit else ""
     return (f"<!DOCTYPE html><html lang=vi><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title><style>{CSS}</style></head>"
             f"<body><main><h1>{html.escape(title)}</h1><div class=soft>{stats.events} sự kiện · {len(incidents)} sự cố · tạo lúc {when(dt.datetime.now(dt.timezone.utc).timestamp())} UTC</div>"

@@ -1,6 +1,6 @@
 # AgentWarden
 
-Đọc log bạn đã có, tìm tấn công do AI agent điều khiển, giải thích vì sao, và viết sẵn danh sách chặn.
+Đọc log bạn đã có, tìm tấn công do AI agent điều khiển, giải thích vì sao, và chặn nếu bạn bật.
 
 [agentic-attack-detections](../docs/vi/README.md) là bộ rule cần một SIEM hay IDS để chạy. AgentWarden là một engine nhỏ chạy ngay bộ rule đó trên file log, cộng thêm những thứ rule tĩnh không làm được: nhìn nhịp hành động, đặt bẫy, gộp tín hiệu thành sự cố, chấm điểm.
 
@@ -10,7 +10,8 @@
 | Hành vi | Từng rule rời, cho từng SIEM | 17 phát hiện chạy sẵn (B00–B16), 3 trong đó repo chưa có |
 | Trả lời "có phải AI không?" | Không | Điểm AI, tách khỏi điểm nguy hiểm |
 | Bẫy | Trong kế hoạch | Có, 5 mức bằng chứng |
-| Phản ứng | WAF, drop thủ công | Blocklist nftables, nginx có hạn, webhook |
+| Phản ứng | WAF, drop thủ công | Tự chặn qua nftables hoặc nginx (mặc định tắt), webhook |
+| Giao diện | Không | Dashboard web: xem sự cố, chặn, gỡ chặn, nhật ký |
 | Hướng dẫn xử lý | Trong kế hoạch | Có trong từng sự cố |
 
 **Trạng thái: thử nghiệm.** Đã chạy trên kịch bản giả lập, bản ghi scanner thật và log Suricata từ pcap mẫu. **Chưa chạy trên log production hay một vụ xâm nhập thật.** Hãy dùng ở chế độ chỉ báo cáo trước. Xem [Giới hạn](#giới-hạn).
@@ -40,8 +41,11 @@ AW-0001  Nghiêm trọng risk  81  AI  95  AI, đã nhận diện framework: art
 
 | Lệnh | Việc |
 |---|---|
-| `scan FILE…` | Phân tích log đã có. `--html`, `--json` xuất báo cáo; `--block-dir` viết blocklist; `--fail-on high` trả mã 3, tiện cho cron và CI |
-| `watch FILE…` | Theo dõi thời gian thực, chịu được log rotation |
+| `scan FILE…` | Phân tích log đã có. `--html`, `--json` xuất báo cáo; `--state DIR` viết danh sách chặn; `--fail-on high` trả mã 3, tiện cho cron và CI |
+| `watch FILE…` | Theo dõi thời gian thực, chịu được log rotation. Áp luật chặn nếu `enforce.mode: on` |
+| `dashboard` | Giao diện web |
+| `block IP`, `unblock IP`, `blocks` | Chặn, gỡ, xem danh sách. `unblock --all` là lối thoát khẩn cấp |
+| `pause`, `resume` | Tạm dừng hoặc bật lại tự động chặn |
 | `tripwire --log F` | Chạy máy chủ bẫy |
 | `selftest` | Kiểm tra engine còn bắt đúng không |
 | `simulate --out DIR` | Ghi log giả lập để thử SIEM hay pipeline của bạn |
@@ -124,7 +128,7 @@ Mỗi khách nhận một token riêng. Token quay lại từ IP khác nghĩa l�
 
 ```bash
 agentwarden tripwire --log /var/log/agentwarden/trip.jsonl          # nghe ở 127.0.0.1:8099
-agentwarden watch /var/log/nginx/access.log /var/log/agentwarden/trip.jsonl --block-dir /var/lib/agentwarden
+agentwarden watch /var/log/nginx/access.log /var/log/agentwarden/trip.jsonl --state /var/lib/agentwarden
 ```
 
 Đặt sau nginx, trên một đường dẫn không dùng:
@@ -140,22 +144,74 @@ Bẫy không tấn công lại, không chạy gì trên máy khách. Chỉ đặ
 
 ## Chặn
 
-AgentWarden **chỉ viết file**. Nó không chạy lệnh, không đụng firewall. Với `--block-dir`:
+Mặc định AgentWarden **không đụng tới firewall**, chỉ ghi danh sách vào thư mục trạng thái (`--state DIR` hoặc mục `state`). Có ba mức, chọn bằng `enforce.mode`:
 
-| File | Dùng |
+| Mức | Việc |
 |---|---|
-| `nftables.nft` | `nft -f nftables.nft`. Từng địa chỉ có thời hạn, tự hết |
-| `nginx-deny.conf` | `include` vào khối `server`, rồi `nginx -s reload` |
-| `blocklist.txt`, `blocklist.json` | Cho công cụ khác; JSON có kèm lý do |
+| `off` | Ghi `blocklist.txt`, `nginx-deny.conf`, `nftables.nft` để bạn tự nạp |
+| `dry-run` | Như trên, và ghi vào nhật ký việc sẽ làm. **Hãy ở mức này vài tuần** |
+| `on` | `watch` tự nạp vào nftables hoặc nginx |
 
-Một IP chỉ vào danh sách khi **đủ cả**:
+```yaml
+state: /var/lib/agentwarden
+trusted_proxies: []        # IP load balancer hoặc CDN của bạn
+allowlist: [198.51.100.7]  # IP quản trị, giám sát, đội pentest
+enforce: {mode: dry-run, backend: nftables}
+```
+
+- **nftables** bỏ gói tin ở mức IP. Dùng bảng riêng `inet agentwarden`, không đụng luật khác; bị ai đó xoá thì được nạp lại trong khoảng một phút. **Không dùng khi web đứng sau CDN hay load balancer**: firewall chỉ thấy IP của CDN.
+- **nginx** trả 403. Thêm `include /var/lib/agentwarden/nginx-deny.conf;` vào khối `http`. Sau CDN thì dùng backend này cùng `real_ip` của nginx. nginx không biết thời hạn, nên mục chặn chỉ hết hạn khi `watch` đang chạy.
+
+### Khi nào một IP bị chặn tự động
+
+Phải **đủ cả**:
 
 1. Risk của sự cố từ `min_risk` (mặc định 60).
 2. Chính IP đó có hai phát hiện khác nhau trên mức low, hoặc một rule hay bẫy mức high.
 3. Lý do không chỉ là "IP này từng bị báo cáo", vì IP cloud đổi chủ.
-4. Không nằm trong `allowlist`, `home_nets`, dải nội bộ hay loopback.
+4. Không nằm trong `allowlist`, `trusted_proxies`, `home_nets`, dải nội bộ hay loopback.
 
-**Trước khi nối vào firewall:** khai `trusted_proxies` nếu có load balancer hay CDN. Thiếu mục này, mọi request mang IP của proxy và bạn có thể tự chặn proxy của mình. Hãy chạy `watch` vài tuần, đọc `blocklist.json`, rồi mới bật.
+### Các chốt an toàn
+
+- `mode: on` **không khởi động** nếu chưa khai `trusted_proxies` và `allowlist`, dù là `[]`. Đứng sau proxy mà quên khai thì mọi khách đều mang IP của proxy, và chặn IP đó là đóng cả site.
+- Mọi mục chặn đều có hạn (`ttl_hours`).
+- Quá `max_new_per_hour` địa chỉ mới trong một giờ thì tự động chặn dừng lại và báo webhook.
+- IP được gỡ bằng tay không bị tự động chặn lại trong 24 giờ.
+- Không áp được luật thì `watch` không khởi động; đang chạy mà lỗi thì báo và thử lại.
+- `audit.jsonl` ghi ai chặn, gỡ gì, lúc nào, vì sao.
+
+**Lỡ chặn nhầm:** `agentwarden unblock IP`. **Khẩn cấp:** `agentwarden unblock --all` gỡ hết và tạm dừng tự động chặn tới khi bạn gõ `agentwarden resume`. Nếu lệnh đó cũng không chạy được: `nft delete table inet agentwarden`.
+
+Máy chủ của bạn ở xa thì ghi IP của chính bạn vào `allowlist` trước khi bật.
+
+## Dashboard
+
+```bash
+agentwarden -c config.yaml dashboard        # http://127.0.0.1:8200
+```
+
+Mật khẩu được tạo ở lần chạy đầu, trong file `dashboard-password` của thư mục trạng thái. Muốn tự đặt thì dùng biến `AGENTWARDEN_PASSWORD`, từ 12 ký tự.
+
+- **Sự cố:** lọc theo mức, nguồn AI, IP hoặc framework. Mở ra để xem bằng chứng, bước kiểm tra, và chặn từng IP.
+- **Đang chặn:** thêm, gỡ, tạm dừng, gỡ tất cả. Cột "Đã vào firewall" cho biết luật đã có hiệu lực chưa.
+- **Nhật ký:** mọi thay đổi, từ tự động, dòng lệnh hay dashboard.
+
+Dashboard **không có quyền với firewall**. Nó sửa danh sách, còn `watch` áp dụng trong khoảng một giây, nên cần `watch` chạy cùng thư mục trạng thái.
+
+Nó chỉ nghe ở loopback. Từ xa thì dùng `ssh -L 8200:127.0.0.1:8200 máy-chủ`, hoặc đặt sau reverse proxy HTTPS và thêm `--behind-tls`; proxy phải gửi `Host $http_host` và ghi đè `X-Forwarded-For`. Mọi người dùng chung một mật khẩu, không có phân quyền.
+
+## Chạy như dịch vụ
+
+Mẫu systemd ở [`deploy/`](deploy), chạy bằng tài khoản riêng, chỉ `watch` có quyền sửa firewall:
+
+```bash
+sudo useradd --system --shell /usr/sbin/nologin agentwarden
+sudo python3 -m venv /opt/agentwarden && sudo /opt/agentwarden/bin/pip install .
+sudo cp config.example.yaml /etc/agentwarden.yaml        # rồi sửa lại cho đúng hệ thống của bạn
+sudo cp deploy/*.service /etc/systemd/system/ && sudo systemctl daemon-reload
+sudo systemctl enable --now agentwarden agentwarden-dashboard
+sudo cat /var/lib/agentwarden/dashboard-password
+```
 
 ## Kiểm thử
 
@@ -170,6 +226,8 @@ python3 -m unittest discover -s tests
 | Bản ghi ffuf, gobuster, dirb, nikto, sqlmap thật | Risk 35–78, AI 0–10: không bị gọi nhầm là AI |
 | `eve.json` do Suricata 7.0.3 sinh từ pcap mẫu ARTEX | Nhận ra ARTEX, chỉ đề xuất chặn IP bên ngoài |
 | JSON bị phá hỏng từng trường | Không làm dừng engine |
+| Chặn thật giữa hai network namespace, nftables và nginx | IP tấn công bị cắt, khách khác vẫn vào được, gỡ từ dashboard có hiệu lực, luật bị xoá được nạp lại |
+| Dashboard trong Chromium | Chặn, gỡ, tự làm mới; không lỗi console, không tràn trang ở 390 px |
 | Tốc độ, một nhân CPU của máy thử | Khoảng 10.800 dòng/giây; 7.200 khi bị một nguồn dội |
 
 Kịch bản do chính tác giả viết theo mô tả của repo, nên chúng chứng minh engine *làm đúng thiết kế*, **không chứng minh tỷ lệ bắt được ngoài thực tế**.
@@ -181,7 +239,9 @@ Kịch bản do chính tác giả viết theo mô tả của repo, nên chúng c
 - Access log không có nội dung POST. Payload trong body chỉ thấy được qua IDS hoặc WAF.
 - T2 và T3 chỉ ra thứ *hiểu văn bản*. Người đọc mã nguồn trang cũng làm được, nhất là khi họ tò mò.
 - Khi có AW-B06, các IP xoay vòng của cùng một site được gộp vào một sự cố. Hai kẻ tấn công cùng lúc có thể nằm chung. Việc chặn vẫn xét từng IP.
-- Trạng thái nằm trong bộ nhớ một tiến trình. Khởi động lại `watch` là quên sự cố cũ, trừ blocklist.
+- Sự cố nằm trong bộ nhớ của `watch`. Khởi động lại là đánh số lại từ đầu; danh sách chặn và nhật ký thì còn.
+- Tự chặn đã thử trong môi trường ảo, **chưa thử trên máy chủ production**. File systemd đã kiểm tra cú pháp, chưa chạy dưới systemd thật.
+- Tự động chặn từng IP có ít tác dụng với đối thủ xoay hàng trăm proxy.
 - Bổ sung cho IDS, WAF, EDR; không thay thế.
 
 ## Cập nhật rule
@@ -195,7 +255,7 @@ IOC là IP quá hạn xem lại tự bị bỏ qua, nên gói cũ sẽ yếu d�
 
 ## Cấu trúc mã
 
-`events` đọc log → `detector` gọi `sigma`, `iocs`, `behaviors` → `incidents` gộp và chấm điểm → `report`, `respond`. Thêm một phát hiện: viết hàm trong `behaviors.py`, thêm bước kiểm tra trong `playbooks.py`, thêm một ca bắt và một ca im lặng trong `tests/`.
+`events` đọc log → `detector` gọi `sigma`, `iocs`, `behaviors` → `incidents` gộp và chấm điểm → `respond` quyết định chặn, `state` giữ danh sách, `enforce` nạp vào firewall → `report`, `dashboard`. Thêm một phát hiện: viết hàm trong `behaviors.py`, thêm bước kiểm tra trong `playbooks.py`, thêm một ca bắt và một ca im lặng trong `tests/`.
 
 ## Giấy phép
 

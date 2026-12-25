@@ -101,15 +101,25 @@ def _unescape(text):
     return re.sub(r"\\x([0-9A-Fa-f]{2})|\\([\"\\])", lambda m: chr(int(m.group(1), 16)) if m.group(1) else m.group(2), text)
 
 
+def plain(address):
+    """::ffff:192.0.2.1, as a server that listens on IPv6 logs an IPv4 client, is 192.0.2.1."""
+    if address[:7].lower() != "::ffff:":
+        return address
+    try:
+        return str(ipaddress.ip_address(address).ipv4_mapped or address)
+    except ValueError:
+        return address
+
+
 def client_address(peer, forwarded, trusted):
     """The client behind trusted proxies. X-Forwarded-For is read from the right and only while the hop before it is
     trusted: several frameworks tell their agents to forge that header, so a value from anyone else is ignored."""
-    address = peer
+    address = plain(peer)
     for hop in reversed([h.strip() for h in (forwarded or "").split(",") if h.strip() and h.strip() != "-"]):
         if address not in trusted:
             break
         try:
-            address = str(ipaddress.ip_address(hop))
+            address = plain(str(ipaddress.ip_address(hop)))
         except ValueError:
             break
     return address
@@ -324,7 +334,7 @@ def parse_line(line, cfg):
             return parse_combined(line, cfg)
         event = parse_json(json.loads(line), cfg)
         if event:
-            event.data = _plain(event.data)
+            event.data, event.src, event.dst = _plain(event.data), plain(event.src), plain(event.dst)
         return event
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return None

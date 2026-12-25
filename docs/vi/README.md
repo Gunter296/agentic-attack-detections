@@ -2,7 +2,7 @@
 
 Repo này là **bộ nội dung phát hiện** (rule, truy vấn săn tìm, IOC) dành cho đội phòng thủ, nhắm vào các framework giao việc xâm nhập cho AI agent. Nó **không phải phần mềm chạy được**: bạn nạp rule vào Suricata, SIEM, WAF hoặc Zeek của mình.
 
-Công cụ chạy được đi kèm là [AgentWarden](../../agentwarden/README.md): đọc log, dùng lại rule và IOC của repo, thêm phát hiện hành vi, chấm điểm "có phải AI không", bẫy và blocklist.
+Công cụ chạy được đi kèm là [AgentWarden](../../agentwarden/README.md): đọc log, dùng lại rule và IOC của repo, thêm phát hiện hành vi, chấm điểm "có phải AI không", bẫy, tự chặn (mặc định tắt) và dashboard web.
 
 > Repo gốc là `ThreatDefence/agentic-attack-detections`, giấy phép MIT. Tài liệu viết theo commit `d1c71d9` (03/12/2026).
 

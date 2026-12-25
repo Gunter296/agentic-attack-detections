@@ -32,3 +32,11 @@ response:
   max_entries: 5000
   webhook: null             # https://hooks.slack.com/... ; không gửi nội dung request ra ngoài
   webhook_min_severity: high
+
+# Thư mục trạng thái: danh sách chặn, nhật ký, dữ liệu cho dashboard. Các lệnh watch, dashboard, block, unblock dùng chung.
+state: /var/lib/agentwarden
+
+enforce:
+  mode: off                 # off: chỉ ghi file | dry-run: ghi thêm vào nhật ký việc sẽ làm | on: chặn thật
+  backend: nftables         # nftables: bỏ gói tin ở firewall | nginx: trả 403
+  max_new_per_hour: 100     # quá số này thì tự động chặn tạm dừng và báo bạn: thường là dấu hiệu cấu hình sai

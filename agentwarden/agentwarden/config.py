@@ -16,7 +16,10 @@ SCHEMA = {
     "home_nets": HOME, "servers": [], "trusted_proxies": [], "allowlist": [], "site": "",
     "thresholds": {}, "suppress": [], "pack": None,
     "response": {"min_risk": 60, "min_ai": 0, "ttl_hours": 24, "max_entries": 5000, "webhook": None, "webhook_min_severity": "high"},
+    "state": None,
+    "enforce": {"mode": "off", "backend": "nftables", "max_new_per_hour": 100},
 }
+MODES = {True: "on", False: "off", "on": "on", "off": "off", "dry-run": "dry-run"}       # YAML reads a bare on or off as a boolean
 
 
 class ConfigError(ValueError):
@@ -30,6 +33,7 @@ class Config:
             raise ConfigError("the config file must hold a mapping")
         self._known(raw, SCHEMA, "")
         self._known(raw.get("response") or {}, SCHEMA["response"], "response.")
+        self._known(raw.get("enforce") or {}, SCHEMA["enforce"], "enforce.")
         from .behaviors import DEFAULTS
         self.thresholds = raw.get("thresholds") or {}
         self._known(self.thresholds, DEFAULTS, "thresholds.")
@@ -53,6 +57,16 @@ class Config:
         self.site = str(raw.get("site") or "")
         self.pack = raw.get("pack")
         self.response = {**SCHEMA["response"], **(raw.get("response") or {})}
+        self.state = raw.get("state")
+        self.enforce = {**SCHEMA["enforce"], **(raw.get("enforce") or {})}
+        if self.enforce["mode"] not in MODES or self.enforce["backend"] not in ("nftables", "nginx"):
+            raise ConfigError("enforce.mode là off, dry-run hoặc on; enforce.backend là nftables hoặc nginx")
+        self.enforce["mode"] = MODES[self.enforce["mode"]]
+        if self.enforce["mode"] == "on":
+            # Behind a proxy that is not named here, every visitor carries the proxy's address, and blocking it closes the site
+            missing = [k for k in ("trusted_proxies", "allowlist") if raw.get(k) is None]
+            if missing:
+                raise ConfigError(f"enforce.mode: on cần khai rõ {' và '.join(missing)} (ghi [] nếu không có), để không tự chặn proxy hay chính bạn")
         self.suppress = raw.get("suppress") or []
         for s in self.suppress:
             if not isinstance(s, dict) or not s.get("id") or not set(s) <= {"id", "entity", "reason"}:
@@ -78,6 +92,14 @@ class Config:
 
     def allowed(self, address):
         return address in self.allow
+
+    def protected(self, address):
+        """Why this address must never be blocked, or an empty string."""
+        for nets, why in ((self.never, "là địa chỉ nội bộ hoặc đặc biệt"), (self.home, "nằm trong home_nets"), (self.allow, "nằm trong allowlist"),
+                          (self.trusted, "nằm trong trusted_proxies")):
+            if address in nets:
+                return why
+        return ""
 
     def suppressed(self, signal):
         value = signal.entity.split(":", 1)[1]

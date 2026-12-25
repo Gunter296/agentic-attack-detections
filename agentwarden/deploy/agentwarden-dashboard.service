@@ -1,0 +1,22 @@
+# Giao diện web. Không có quyền gì với firewall: chỉ sửa danh sách, còn agentwarden.service mới áp dụng.
+[Unit]
+Description=AgentWarden dashboard
+After=agentwarden.service
+
+[Service]
+User=agentwarden
+Group=agentwarden
+UMask=0027
+StateDirectory=agentwarden
+StateDirectoryMode=0750
+ExecStart=/opt/agentwarden/bin/agentwarden -c /etc/agentwarden.yaml dashboard
+Restart=on-failure
+RestartSec=10
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -17,14 +17,16 @@ ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = ROOT.parent
 sys.path.insert(0, str(ROOT))
 
-from agentwarden import cli, pack, report, respond, sigma, simulate   # noqa: E402
+from agentwarden import cli, dashboard, pack, report, respond, sigma, simulate   # noqa: E402
 from agentwarden.behaviors import attack_kinds                         # noqa: E402
 from agentwarden.config import Config, ConfigError                     # noqa: E402
 from agentwarden.detector import Detector                              # noqa: E402
 from agentwarden.events import Event, Stats, client_address, Nets, parse_line, parse_time, read_file, web_event   # noqa: E402
+from agentwarden.enforce import EnforceError, Enforcer                 # noqa: E402
 from agentwarden.incidents import Book                                 # noqa: E402
 from agentwarden.iocs import Indicators                                # noqa: E402
 from agentwarden.signals import Keyed, Signal, Window                  # noqa: E402
+from agentwarden.state import Refused, Store, canonical                # noqa: E402
 from agentwarden.tripwire import Tripwire, make_server                 # noqa: E402
 
 PACK = pack.load()
@@ -310,19 +312,6 @@ class ResponseTests(unittest.TestCase):
         i = self.incident(self.signal(related=("ip:203.0.113.77",)))
         self.assertEqual(respond.decide(i, Config())[0], ["203.0.113.9"])
 
-    def test_files_expiry_and_restart(self):
-        with tempfile.TemporaryDirectory() as d:
-            six = self.incident(self.signal(entity="ip:2001:db8::1"))
-            b = respond.Blocklist(Config(), d)
-            b.update([self.incident(self.signal()), six], now=T + 60)
-            text = (Path(d) / "nftables.nft").read_text()
-            self.assertIn("203.0.113.9 timeout", text)
-            self.assertIn("2001:db8::1 timeout", text)
-            self.assertIn("deny 203.0.113.9;", (Path(d) / "nginx-deny.conf").read_text())
-            again = respond.Blocklist(Config({"allowlist": ["203.0.113.9"]}), d)
-            self.assertEqual(set(again.update([], now=T + 60)), {"2001:db8::1"})
-            self.assertEqual(again.update([six], now=T + 25 * 3600), {})
-
     def test_webhook_carries_no_request_contents(self):
         sent = []
 
@@ -336,6 +325,292 @@ class ResponseTests(unittest.TestCase):
         self.assertTrue(respond.notify(i, cfg, lambda r, timeout: sent.append(r) or Answer()))
         self.assertNotIn(b"secret", sent[0].data)
         self.assertFalse(respond.notify(self.incident(self.signal(risk=0.3)), cfg, None))
+
+
+def found(*addresses, ts=T, risk=0.8):
+    """One incident per address, each with enough evidence to block."""
+    book = Book()
+    for a in addresses:
+        book.add(Signal(ts, f"ip:{a}", "SIG:x", "x", "signature", "high", risk, 0.9))
+    return book.incidents
+
+
+ON = {"allowlist": [], "trusted_proxies": [], "enforce": {"mode": "on"}}
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def store(self, raw=None):
+        return Store(Config(raw), self.dir)
+
+    def test_files_expiry_and_restart(self):
+        both = found("203.0.113.9", "2001:db8::1")
+        self.assertEqual(set(self.store().merge(both, T + 60)), {"203.0.113.9", "2001:db8::1"})
+        text = (self.dir / "nftables.nft").read_text()
+        self.assertIn("203.0.113.9 timeout", text)
+        self.assertIn("2001:db8::1 timeout", text)
+        self.assertIn("deny 203.0.113.9;", (self.dir / "nginx-deny.conf").read_text())
+        again = self.store({"allowlist": ["203.0.113.9"]})
+        again.merge([], T + 60)
+        self.assertEqual((set(again.blocks(T + 60)), (self.dir / "blocklist.txt").read_text()), ({"2001:db8::1"}, "2001:db8::1\n"))
+        self.assertEqual(again.merge(both, T + 25 * 3600), [])
+        self.assertEqual((self.dir / "blocklist.txt").read_text(), "")
+
+    def test_a_log_from_the_future_does_not_block_for_years(self):
+        s = self.store()
+        s.merge(found("203.0.113.9", ts=T + 1e8), T)
+        self.assertEqual(s.blocks(T)["203.0.113.9"]["until"], T + 24 * 3600)
+
+    def test_unblock_holds_against_the_automation_until_it_ends(self):
+        s, bad = self.store(), found("203.0.113.9")
+        s.merge(bad, T + 1)
+        self.assertTrue(s.unblock("203.0.113.9", "cli", 2, T + 2))
+        self.assertEqual(s.merge(bad, T + 3), [])
+        s.block("203.0.113.9", "cli", 1, now=T + 4)                     # a person may change their mind
+        self.assertEqual(s.control(T + 5)["exempt"], {})
+        s.unblock("203.0.113.9", "cli", 2, T + 6)
+        self.assertEqual(s.merge(bad, T + 6 + 7201), ["203.0.113.9"])
+
+    def test_a_manual_block_is_not_stretched_or_cut_by_the_automation(self):
+        s = self.store()
+        s.block("203.0.113.9", "web", 1, "x", T)
+        s.merge(found("203.0.113.9"), T + 1)
+        self.assertEqual((s.blocks(T + 2)["203.0.113.9"]["by"], s.blocks(T + 3601)), ("web", {}))
+
+    def test_what_a_person_may_not_block(self):
+        s = self.store({"allowlist": ["198.51.100.0/24"], "trusted_proxies": ["203.0.113.1"]})
+        s.own = {"203.0.113.7"}
+        for a in ("127.0.0.1", "10.1.1.1", "::1", "::ffff:10.1.1.1", "198.51.100.4", "203.0.113.1", "::ffff:203.0.113.1", "203.0.113.7", "0.0.0.0/0", "203.0.113.0/24", "x; drop", "", "fe80::1%eth0"):
+            with self.assertRaises(Refused, msg=a):
+                s.block(a, "cli")
+        for hours in (0, -1, 1e9, float("nan")):
+            with self.assertRaises(Refused, msg=hours):
+                s.block("203.0.113.9", "cli", hours)
+        self.assertEqual(s.blocks(), {})
+        self.assertEqual(s.merge(found("203.0.113.1", "203.0.113.7", "203.0.113.8"), T), ["203.0.113.8"])
+
+    def test_clear_stops_the_automation_until_resume(self):
+        s, bad = self.store(), found("203.0.113.9")
+        s.merge(bad, T)
+        self.assertEqual(s.clear("cli", T + 1), 1)
+        self.assertEqual((s.merge(bad, T + 2), s.blocks(T + 2)), ([], {}))
+        s.resume("cli", T + 3)
+        self.assertEqual(s.merge(bad, T + 4), ["203.0.113.9"])
+        self.assertEqual([x["action"] for x in s.audit()], ["block", "resume", "clear", "block"])
+
+    def test_the_brake(self):
+        many = found(*(f"203.0.113.{n}" for n in range(1, 30)))
+        s = self.store({**ON, "enforce": {"mode": "on", "max_new_per_hour": 10}})
+        self.assertEqual(len(s.merge(many, T)), 10)
+        self.assertIn("10", s.control(T)["paused"]["reason"])
+        self.assertEqual((s.merge(many, T + 7200), len(s.blocks(T + 7200))), ([], 10))
+
+    def test_two_writers_lose_nothing(self):
+        def work(n):
+            s = self.store()
+            for k in range(15):
+                s.block(f"203.0.{n}.{k + 1}", "cli")
+        threads = [threading.Thread(target=work, args=(n,)) for n in range(1, 7)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((len(self.store().blocks()), len(self.store().audit(500))), (90, 90))
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "needs root")
+    def test_root_leaves_the_folder_usable_and_follows_no_links(self):
+        os.chown(self.dir, 65534, 65534)
+        s = self.store()
+        s.block("203.0.113.9", "cli")
+        self.assertEqual({f.stat().st_uid for f in self.dir.iterdir()}, {65534})
+        with tempfile.TemporaryDirectory() as other:
+            target = Path(other) / "x"
+            target.write_text("")
+            (self.dir / "audit.jsonl").unlink()
+            (self.dir / "audit.jsonl").symlink_to(target)
+            with self.assertRaises(OSError):
+                s.block("203.0.113.10", "cli")
+            self.assertEqual((target.read_text(), target.stat().st_uid), ("", 0))
+
+    def test_mapped_addresses_are_one_address(self):
+        self.assertEqual(canonical("::FFFF:203.0.113.9"), "203.0.113.9")
+        e = parse_line('::ffff:203.0.113.9 - - [29/Nov/2026:10:00:00 +0000] "GET / HTTP/1.1" 200 1 "-" "-"', Config())
+        self.assertEqual(e.src, "203.0.113.9")
+
+
+class EnforceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir, self.calls, self.fail, self.dump = Path(tmp.name), [], set(), ""
+
+    def run_(self, *argv):
+        self.calls.append(argv[:2])
+        if argv[1] in self.fail:
+            raise EnforceError("no")
+        return self.dump
+
+    def make(self, **enforce):
+        cfg = Config({**ON, "enforce": {"mode": "on", **enforce}})
+        store = Store(cfg, self.dir)
+        return store, Enforcer(cfg, store, self.run_)
+
+    def test_on_needs_the_two_lists(self):
+        for raw in ({"enforce": {"mode": True}}, {"enforce": {"mode": "on"}, "allowlist": []}, {"enforce": {"mode": "yes"}}, {"enforce": {"backend": "iptables"}}):
+            with self.assertRaises(ConfigError, msg=str(raw)):
+                Config(raw)
+        import yaml
+        for text, want in (("off", "off"), ("on", "on"), ("dry-run", "dry-run")):
+            self.assertEqual(Config(yaml.safe_load(f"{{allowlist: [], trusted_proxies: [], enforce: {{mode: {text}}}}}")).enforce["mode"], want)
+
+    def test_nftables_loads_only_when_something_changed(self):
+        store, e = self.make()
+        self.assertTrue(e.sync(T))
+        self.assertFalse(e.sync(T + 1))
+        store.block("203.0.113.9", "cli", 1, now=T + 2)
+        self.assertTrue(e.sync(T + 2))
+        store.block("203.0.113.9", "cli", 1, now=T + 5)                 # three seconds longer: not worth a reload
+        self.assertFalse(e.sync(T + 5))
+        store.block("203.0.113.9", "cli", 9, now=T + 6)
+        self.assertTrue(e.sync(T + 6))
+        store.unblock("203.0.113.9", "cli", now=T + 7)
+        self.assertTrue(e.sync(T + 7))
+        self.assertEqual(self.calls, [("nft", "-f")] * 4)
+
+    def test_a_flushed_table_comes_back(self):
+        _, e = self.make()
+        e.sync(T)
+        self.fail.add("list")
+        self.assertTrue(e.sync(T + 61))
+        self.assertEqual(self.calls, [("nft", "-f"), ("nft", "list"), ("nft", "-f")])
+
+    def test_errors_are_kept_and_retried(self):
+        store, e = self.make()
+        self.fail.add("-f")
+        with self.assertRaises(EnforceError):
+            e.sync(T, strict=True)
+        self.assertFalse(e.sync(T + 1))
+        self.assertEqual(len(self.calls), 1)
+        self.fail.clear()
+        self.assertTrue(e.sync(T + 31))
+        self.assertEqual((e.error, [x["action"] for x in store.audit()]), ("", ["error"]))
+
+    def test_nginx_must_read_the_file(self):
+        store, e = self.make(backend="nginx")
+        self.dump = "# configuration file /etc/nginx/nginx.conf:\n"
+        with self.assertRaisesRegex(EnforceError, "include"):
+            e.sync(T, strict=True)
+        self.dump += f"# configuration file {self.dir.resolve()}/nginx-deny.conf:\n"
+        self.assertTrue(e.sync(T + 31))
+        self.assertEqual(self.calls[-1], ("nginx", "-s"))
+        store.block("203.0.113.9", "cli", 1, now=T + 32)
+        self.assertTrue(e.sync(T + 32))
+        self.assertTrue(e.sync(T + 32 + 3601))                          # nginx knows no expiry, so the list has to let go
+
+    def test_dry_run_and_off_run_nothing(self):
+        for mode in ("dry-run", "off"):
+            store, e = self.make(mode=mode)
+            store.block("203.0.113.9", "cli")
+            e.sync()
+        self.assertEqual(self.calls, [])
+        self.assertIn("dry-run", [x["action"] for x in store.audit()])
+
+
+class DashboardTests(unittest.TestCase):
+    PASSWORD = "correct horse battery"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cfg = Config({"allowlist": ["198.51.100.9"]})
+        self.store = Store(self.cfg, tmp.name)
+        nasty = "'\"><script>alert(1)</script><img src=x onerror=alert(1)>"
+        book = run([simulate.web(T, "203.0.113.9", "/zzz-nonexistent-xyz123?" + nasty, ua="artex-pentest/1.0 " + nasty)])
+        cli.save_incidents(self.store, book.ranked(), self.cfg, Stats())
+        self.board = dashboard.Dashboard(self.store, self.cfg, self.PASSWORD)
+        self.cookie = ""
+
+    def ask(self, method, path, origin="", **form):
+        from urllib.parse import urlencode
+        return self.board.handle("127.0.0.1", method, path, urlencode(form), self.cookie, origin, "localhost:8200")
+
+    def login(self):
+        status, headers, _ = self.ask("POST", "/login", password=self.PASSWORD)
+        self.assertEqual(status, 303)
+        for flag in ("HttpOnly", "SameSite=Strict"):
+            self.assertIn(flag, headers["Set-Cookie"])
+        self.cookie = headers["Set-Cookie"].split(";")[0]
+        return re.search(r"name=csrf value='([^']+)'", self.ask("GET", "/blocks")[2]).group(1)
+
+    def test_nothing_without_a_password(self):
+        for path in ("/", "/blocks", "/audit", "/incident/AW-0001", "/x"):
+            self.assertEqual(self.ask("GET", path)[:2], (303, {"Location": "/login"}))
+        for path in ("/block", "/clear", "/resume"):
+            self.assertEqual(self.ask("POST", path, address="203.0.113.9")[1]["Location"], "/login")
+        self.assertEqual(self.store.blocks(), {})
+        self.assertEqual([self.ask("POST", "/login", password="x")[0] for _ in range(11)], [401] * 10 + [429])
+        self.assertEqual(self.ask("POST", "/login", password=self.PASSWORD)[0], 429)
+
+    def test_forged_forms_are_refused(self):
+        csrf = self.login()
+        self.assertEqual(self.ask("POST", "/block", address="203.0.113.9")[0], 403)
+        self.assertEqual(self.ask("POST", "/block", address="203.0.113.9", csrf="é")[0], 403)
+        self.assertEqual(self.ask("POST", "/block", origin="https://evil.example", address="203.0.113.9", csrf=csrf)[0], 403)
+        self.assertEqual(self.ask("GET", f"/block?address=203.0.113.9&csrf={csrf}")[0], 404)
+        self.assertEqual(self.store.blocks(), {})
+        self.assertEqual(self.ask("POST", "/block", origin="http://localhost:8200", address="203.0.113.9", csrf=csrf, back="//evil.example")[1]["Location"], "/")
+        self.assertEqual(set(self.store.blocks()), {"203.0.113.9"})
+
+    def test_block_unblock_and_protected(self):
+        csrf = self.login()
+        self.assertIn(">Chặn<", self.ask("GET", "/incident/AW-0001")[2])
+        self.ask("POST", "/block", address="203.0.113.9", csrf=csrf)
+        self.assertIn("Gỡ chặn", self.ask("GET", "/incident/AW-0001")[2])
+        self.ask("POST", "/unblock", address="203.0.113.9", csrf=csrf)
+        self.assertEqual((self.store.blocks(), list(self.store.control()["exempt"])), ({}, ["203.0.113.9"]))
+        for form in ({"address": "198.51.100.9"}, {"address": "<script>"}, {"address": "203.0.113.9", "hours": "abc"}, {"address": "203.0.113.9", "hours": "nan"}):
+            status, _, page = self.ask("POST", "/block", csrf=csrf, **form)
+            self.assertEqual(status, 400)
+            self.assertNotIn("<script>", page)
+
+    def test_hostile_text_stays_text(self):
+        csrf = self.login()
+        nasty = "'><img src=x onerror=alert(1)>"
+        self.ask("POST", "/block", address="203.0.113.9", reason=nasty, csrf=csrf)
+        for path in ("/", "/blocks", "/audit", "/incident/AW-0001", "/incident/" + nasty, "/?q=" + nasty.replace(" ", "+")):
+            page = self.ask("GET", path)[2]
+            self.assertNotIn("<img", page, path)
+            self.assertEqual(page.count("<script"), 1, path)
+            self.assertNotRegex(page, r"\sstyle=", path)
+
+    def test_logout_and_expiry(self):
+        csrf = self.login()
+        self.ask("POST", "/logout", csrf=csrf)
+        self.assertEqual(self.ask("GET", "/")[0], 303)
+        self.login()
+        for s in self.board.sessions.values():
+            s["until"] = 0
+        self.assertEqual(self.ask("GET", "/")[0], 303)
+
+    def test_warnings(self):
+        self.login()
+        self.assertIn("watch không chạy", self.ask("GET", "/")[2])
+        self.store.clear("cli")
+        self.assertIn("đang tạm dừng", self.ask("GET", "/")[2])
+
+    def test_only_loopback_without_tls(self):
+        with self.assertRaises(ValueError):
+            dashboard.serve(self.store, self.cfg, "0.0.0.0", 0, False)
+
+    def test_password_file(self):
+        password, new = dashboard.load_password(self.store.dir)
+        self.assertTrue(new and len(password) >= 20)
+        self.assertEqual(dashboard.load_password(self.store.dir), (password, False))
+        self.assertEqual((self.store.dir / "dashboard-password").stat().st_mode & 0o777, 0o600)
 
 
 class ReportTests(unittest.TestCase):
@@ -445,6 +720,18 @@ class CliTests(unittest.TestCase):
             self.assertEqual((code, json.loads(out)["incidents"][0]["frameworks"]), (3, ["artex"]))
             self.assertTrue((Path(d) / "r.html").exists() and (Path(d) / "b" / "nftables.nft").exists())
             self.assertEqual(self.call("scan", Path(d) / "missing.log")[0], 2)
+
+    def test_block_commands(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.call("block", "203.0.113.9", "--state", d)[0], 0)
+            self.assertIn("203.0.113.9", self.call("blocks", "--state", d)[1])
+            self.assertEqual(self.call("block", "10.0.0.1", "--state", d)[0], 2)
+            self.assertEqual(self.call("unblock", "--state", d)[0], 2)
+            self.assertEqual(self.call("unblock", "203.0.113.9", "--state", d)[0], 0)
+            self.assertEqual(self.call("unblock", "--all", "--state", d)[0], 0)
+            self.assertIn("tạm dừng", self.call("blocks", "--state", d)[1])
+            self.assertEqual(self.call("resume", "--state", d)[0], 0)
+            self.assertEqual(self.call("blocks")[0], 2)
 
     def test_selftest(self):
         self.assertEqual(self.call("selftest")[0], 0)
