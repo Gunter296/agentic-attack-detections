@@ -1,0 +1,34 @@
+# Mọi mục đều có thể bỏ trống. Tên mục viết sai sẽ báo lỗi thay vì bị lờ đi.
+
+# Tên site dùng khi log không ghi tên máy chủ ảo.
+site: shop.example
+
+# Mạng bên trong. Quyết định chiều vào/ra, và không bao giờ bị chặn.
+home_nets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+
+# Máy chủ (dải mạng hoặc tên máy). Để trống thì AW-B12 "máy chủ gọi API mô hình AI" tắt.
+servers: [10.0.1.0/24, build-07]
+
+# Reverse proxy / load balancer của bạn. X-Forwarded-For chỉ được tin khi đến từ đây: agent hay giả mạo header này.
+trusted_proxies: [10.0.0.10]
+
+# Đội pentest, dịch vụ quét thuê ngoài, giám sát. Không tạo sự cố, không bị chặn.
+allowlist: [198.51.100.0/28]
+
+# Tắt một phát hiện cho một đối tượng. id nhận ký tự *, entity là IP, dải mạng, tên máy hoặc mẫu *.
+suppress:
+  - {id: AW-B01, entity: 198.51.100.77, reason: NAT văn phòng}
+  - {id: AW-B10, entity: "redteam-*", reason: máy của đội đỏ}
+
+# Chỉ cần ghi ngưỡng muốn đổi. Danh sách đầy đủ ở DEFAULTS trong agentwarden/behaviors.py.
+thresholds:
+  ua_burst: {families: 4}
+  rotating: {sources: 80}
+
+response:
+  min_risk: 60              # risk tối thiểu để đưa vào blocklist
+  min_ai: 0                 # đặt 50 nếu chỉ muốn chặn thứ có vẻ là AI
+  ttl_hours: 24             # mọi mục chặn đều hết hạn
+  max_entries: 5000
+  webhook: null             # https://hooks.slack.com/... ; không gửi nội dung request ra ngoài
+  webhook_min_severity: high

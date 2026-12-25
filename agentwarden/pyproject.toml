@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentwarden"
+version = "0.1.0"
+description = "Runtime detection and response for AI-agent-driven attacks, built on the agentic-attack-detections rules"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = ["PyYAML>=6"]
+
+[project.scripts]
+agentwarden = "agentwarden.cli:main"
+
+[tool.setuptools]
+packages = ["agentwarden"]
+
+[tool.setuptools.package-data]
+agentwarden = ["data/*.gz"]
