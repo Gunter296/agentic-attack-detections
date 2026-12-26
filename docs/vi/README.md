@@ -16,7 +16,8 @@ Công cụ chạy được đi kèm là [AgentWarden](../../agentwarden/README.m
 | 3b | [Danh mục 80 framework](03b-danh-muc-80-framework.md) | Tra cứu nhanh từng framework |
 | 4 | [Vận hành và kiểm thử](04-van-hanh-va-kiem-thu.md) | Lệnh để thử, triển khai, thêm rule |
 | 5 | [AgentWarden đứng ở đâu](05-vi-tri-va-cau-hinh.md) | Sơ đồ đường đi của gói tin, cấu hình cho từng kiểu hệ thống |
-| 6 | [AgentWarden](../../agentwarden/README.md) | Công cụ phát hiện và ngăn chặn |
+| 6 | [Dùng với ModSecurity](06-modsecurity.md) | Cài rule vào WAF miễn phí, nối với AgentWarden |
+| 7 | [AgentWarden](../../agentwarden/README.md) | Công cụ phát hiện và ngăn chặn |
 
 ## Thứ tự đọc
 

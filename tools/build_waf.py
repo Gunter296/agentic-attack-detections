@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the WAF rules for Cloudflare, AWS WAF and Azure WAF from waf/signatures.yaml and iocs/indicators.csv.
+"""Build the WAF rules for Cloudflare, AWS WAF, Azure WAF and ModSecurity from waf/signatures.yaml and iocs/indicators.csv.
 
     python3 tools/build_waf.py
 
@@ -16,6 +16,9 @@ Writes:
     waf/azure/appgw-policy.bicep, .json     Application Gateway WAF policy (Bicep and ARM)
     waf/azure/frontdoor-custom-rules.json   Front Door WAF policy customRules, default actions
     waf/azure/frontdoor-policy.bicep, .json Front Door WAF policy (Bicep and ARM)
+    waf/modsecurity/td-agentic.conf         rules for ModSecurity 2.9 (Apache) and 3 (nginx)
+    waf/modsecurity/td-agentic-setup.conf   the switches: everything only logs until one is turned on
+    waf/modsecurity/td-agentic-ips.txt      the reported addresses
 
 Every output is deterministic, so CI can rebuild and compare. Needs PyYAML.
 """
@@ -522,15 +525,88 @@ def azure(spec, ips):
     return results
 
 
+# ---------------------------------------------------------------- ModSecurity
+
+MS_BASE = 80100              # rule ids 1 to 99,999 are reserved for local use
+MS_VARS = {"user_agent": "REQUEST_HEADERS:User-Agent", "authorization": "REQUEST_HEADERS:Authorization", "uri": "REQUEST_URI",
+           "header_name": "REQUEST_HEADERS_NAMES", "body": "REQUEST_BODY|ARGS_POST"}
+MS_SWITCH = {"block": "td_block", "challenge": "td_challenge", "opt-in": "td_opt_in"}
+
+
+def ms_confidence(g):
+    if g["tier"] == "log" or any(m["field"] == "ip" for m in g["matchers"]):
+        return "low"         # hosting addresses get reused
+    return "high" if g["tier"] == "block" else "medium"
+
+
+def modsecurity(spec, ips):
+    out = [f"# {HEADER}", "# ModSecurity 2.9 (Apache) and 3 (nginx). Include td-agentic-setup.conf first. See waf/README.md.", ""]
+    n, blockable = MS_BASE + 10, set()
+    for g in spec["groups"]:
+        out.append(f"# {g['title']} ({g['tier']})")
+        if g.get("note"):
+            out.append(f"# {g['note']}")
+        phase = 2 if any(m["field"] == "body" for m in g["matchers"]) else 1
+        tags = [f"td-agentic/{g['id']}", f"td-confidence/{ms_confidence(g)}"]
+        # A technique kept in general/ says nothing about who sent it, even when one framework is known to use it
+        generic = any(list((ROOT / "general").rglob(name)) for name in g.get("sigma", []))
+        if len(g["frameworks"]) == 1 and g["frameworks"] != ["all"] and not generic:
+            tags.append(f"td-framework/{g['frameworks'][0]}")
+        switch = MS_SWITCH.get(g["tier"])
+        if switch:
+            blockable.add((phase, switch))
+        for m in g["matchers"]:
+            f, t = m["field"], ["none"]
+            if f == "ip":
+                var, op = "REMOTE_ADDR", "@ipMatchFromFile td-agentic-ips.txt"
+            else:
+                values = [v for v in m["values"] if not (f == "uri" and "%" in v)]       # the URL is decoded first
+                alts = "|".join(rx_escape(v).replace(" ", r"\x20") for v in values)
+                var = MS_VARS[f]
+                op = "@rx " + (f"^(?:{alts})$" if f == "header_name" else f"^(?:{alts})" if m["op"] == "starts_with" else alts)
+                if f == "uri":
+                    t.append("urlDecodeUni")
+                if m.get("nocase") or f == "header_name":
+                    t.append("lowercase")
+            actions = [f"id:{n}", f"phase:{phase}", "pass", "log", "auditlog", *(f"t:{x}" for x in t), f"msg:'TD {g['tier']}: {g['title']}'",
+                       *(f"tag:'{x}'" for x in tags + ["td-in-access-log"] * (f in ("user_agent", "uri", "ip")))] + ([f"setvar:tx.{switch}_hit=1"] if switch else [])
+            out += [f'SecRule {var} "{op}" \\', '    "' + ",\\\n    ".join(actions) + '"']
+            n += 1
+        out.append("")
+    out.append("# Refuse the request when a tier matched and its switch is on. Without the setup file no switch is on.")
+    n = MS_BASE + 80
+    for phase, switch in sorted(blockable):
+        out += [f'SecRule TX:{switch}_hit "@eq 1" \\',
+                f"""    "id:{n},phase:{phase},deny,status:403,log,auditlog,t:none,msg:'TD refused: {switch}',tag:'td-refused',chain\"""",
+                f'    SecRule TX:{switch} "@eq 1" "t:none"']
+        n += 1
+    write(WAF / "modsecurity" / "td-agentic.conf", "\n".join(out) + "\n")
+    write(WAF / "modsecurity" / "td-agentic-ips.txt", "".join(a["ip"] + "\n" for a in ips))
+    write(WAF / "modsecurity" / "td-agentic-setup.conf", f"""# {HEADER}
+# Copy this file, then change your copy. 0 only logs, 1 refuses with 403. SecRuleEngine must be On as well for a refusal.
+#   td_block      framework fingerprints with no legitimate use
+#   td_challenge  attack tool user agents and reported addresses. Addresses get reused: expect to refuse real visitors
+#   td_opt_in     WSUS services, for sites that front a WSUS server
+SecAction \\
+    "id:{MS_BASE},phase:1,pass,nolog,t:none,\\
+    setvar:tx.td_block=0,\\
+    setvar:tx.td_challenge=0,\\
+    setvar:tx.td_opt_in=0"
+""")
+    return sum(line.startswith("SecRule ") for line in out)
+
+
 def main():
     spec = load()
     ips, dropped = addresses(spec["as_of"])
     cf = cloudflare(spec, ips)
     group, wcu = aws(spec, ips)
     az = azure(spec, ips)
+    ms = modsecurity(spec, ips)
     print(f"Cloudflare: {len(cf)} rules ({sum(r['enabled'] for r in cf)} on by default), {len(ips)} list items")
     print(f"AWS WAF: {len(group['Rules'])} rules, about {wcu} WCU, capacity {group['Capacity']}")
     print(f"Azure: {az['appgw']} Application Gateway rules, {az['frontdoor']} Front Door rules")
+    print(f"ModSecurity: {ms} rules")
     print(f"Addresses: {len(ips)} kept, {len(dropped)} left out as past review_by on {spec['as_of']}")
 
 

@@ -1,0 +1,12 @@
+# Chép vào /etc/logrotate.d/modsecurity
+# copytruncate là bắt buộc: ModSecurity 3 trên nginx giữ file cũ, kể cả sau khi reload.
+/var/log/modsecurity/audit.log {
+	daily
+	rotate 14
+	missingok
+	notifempty
+	compress
+	delaycompress
+	copytruncate
+	su root adm
+}

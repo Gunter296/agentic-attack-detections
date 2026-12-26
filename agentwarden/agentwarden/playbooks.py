@@ -29,7 +29,7 @@ STEPS = {
 BY_LAYER = {
     "signature": ["Mở rule gốc (đường dẫn trong phần bằng chứng) và đọc mục falsepositives.", "Kiểm tra có phải đội kiểm thử của bạn không."],
     "ioc": ["Mở nguồn báo cáo của IOC và so ngày báo cáo với ngày sự kiện: địa chỉ thuê đổi chủ thường xuyên."],
-    "alert": ["Xem payload trong eve.json của Suricata và rule tương ứng."],
+    "alert": ["Xem payload trong eve.json của Suricata hoặc audit log của ModSecurity, và rule tương ứng."],
 }
 
 

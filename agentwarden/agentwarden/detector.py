@@ -100,7 +100,7 @@ class Detector:
         d = e.data
         if not all(k in d for k in ("sid", "signature", "confidence", "techniques")):
             return
-        scope, conf = self.sids.get(d["sid"]), d["confidence"] if d["confidence"] in ("high", "medium") else "low"
+        scope, conf = self.sids.get(d["sid"]) or d.get("scope"), d["confidence"] if d["confidence"] in ("high", "medium") else "low"
         named = scope not in (None, "behaviors")
         entity = f"host:{e.src}" if e.src in self.cfg.home else f"ip:{e.src}"
         if self.cool.ready((entity, d["sid"]), e.ts):

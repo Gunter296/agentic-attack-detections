@@ -59,6 +59,7 @@ Tự nhận từng dòng, trộn nhiều file theo thời gian, đọc cả `.gz
 
 - Access log nginx, Apache (combined)
 - Suricata `eve.json`, Zeek JSON
+- ModSecurity audit log dạng JSON, bản 2.9 và 3 ([hướng dẫn](../docs/vi/06-modsecurity.md))
 - Sysmon dạng JSON (Winlogbeat hoặc phẳng): tiến trình, mạng, file, registry, DNS
 - AWS CloudTrail, Microsoft Entra ID sign-in, Okta
 - JSONL tự tạo: `{"ts": 1796000000, "kind": "auth", "src": "203.0.113.9", "user": "an", "outcome": "failure"}`. `kind` là `web`, `proxy`, `dns`, `tls`, `net`, `process`, `auth` hoặc `llm`

@@ -1,6 +1,6 @@
 # WAF signatures: the single source for every file under waf/.
 #
-#   python3 tools/build_waf.py      # regenerate waf/cloudflare, waf/aws and waf/azure
+#   python3 tools/build_waf.py      # regenerate waf/cloudflare, waf/aws, waf/azure and waf/modsecurity
 #   python3 tests/waf/run_tests.py  # check every generated rule against the test requests
 #
 # Only inbound, request-side signals belong here. Response-side, outbound, host and cloud-audit rules stay in the

@@ -4,6 +4,7 @@ One Event is one thing that happened. `data` uses the field names the Sigma rule
 so the same dictionary feeds the signature engine and the behaviour detectors.
 
 Formats, found from the content: nginx/Apache combined, Suricata eve.json, Zeek JSON (http, dns, conn, ssl), Sysmon JSON,
+ModSecurity audit log in JSON,
 CloudTrail, Entra ID sign-ins, Okta, AI gateway requests, AgentWarden's own tripwire log, and already normalised JSON.
 """
 import datetime as dt
@@ -228,6 +229,50 @@ def parse_zeek(o, cfg):
     return None
 
 
+MODSEC_FIELD = re.compile(r'\[(id|msg|tag) "((?:[^"\\]|\\.)*)"\]')
+CRS_NOISE = {911, 920, 921, 949, 950, 959, 980}      # protocol details, response leaks and the rules that only add up scores
+
+
+def _modsec_time(text):
+    """Version 3 writes 'Sat Dec 26 12:48:30 2026' in the server's own time zone and does not name it: run on the same machine."""
+    m = re.fullmatch(r"\w{3} (\w{3}) +(\d+) (\d+):(\d+):(\d+) (\d{4})", text)
+    if m and m.group(1) in MONTHS:
+        return dt.datetime(int(m.group(6)), MONTHS[m.group(1)], *(int(m.group(i)) for i in (2, 3, 4, 5))).timestamp()
+    return _clf_time(re.sub(r"\.\d+ ", " ", text))
+
+
+def parse_modsec(o, cfg):
+    """One audit log entry as one alert: the strongest rule that matched. Not a web event, because the web server writes the same request,
+    refused ones included, to its access log. What that log shows as well counts as weak here, so one request is not two proofs."""
+    t, rules = o["transaction"], []
+    ts = _modsec_time(_text(t.get("time_stamp") or t.get("time")))
+    if ts is None:
+        return None
+    if "audit_data" in o:                                            # version 2.9
+        for message in o["audit_data"].get("messages") or []:
+            found = MODSEC_FIELD.findall(message)
+            rules.append((next((v for k, v in found if k == "id"), ""), next((v for k, v in found if k == "msg"), ""), [v for k, v in found if k == "tag"]))
+    else:
+        rules = [(_text(m["details"].get("ruleId")), _text(m.get("message")), m["details"].get("tags") or []) for m in t["messages"]]
+    best = None
+    for ident, text, tags in rules:
+        tag = {k: v for k, _, v in (str(x).partition("/") for x in tags)}
+        if "td-agentic" in tag:
+            confidence = "low" if "td-in-access-log" in tag else tag.get("td-confidence", "low")
+            found = (1 + ("low", "medium", "high").index(confidence), {"sid": "waf-" + tag["td-agentic"], "signature": "WAF: " + text, "confidence": confidence,
+                                                                       "scope": tag.get("td-framework", "behaviors")})
+        else:
+            family = int(ident) // 1000 if ident.isdigit() else 0
+            if "td-refused" in tag or family in CRS_NOISE or family < 1 or 200 <= family < 201:
+                continue
+            found = (0, {"sid": f"waf-{family if 900 <= family < 1000 else ident}", "signature": "WAF: " + (text or f"rule {ident}"), "confidence": "low"})
+        if best is None or found[0] > best[0]:
+            best = found
+    if best is None:
+        return None
+    return Event(ts, "alert", src=_text(t.get("client_ip") or t.get("remote_address")), dst=_text(t.get("host_ip") or t.get("local_address")), data={**best[1], "techniques": []})
+
+
 SYSMON = {1: "process", 3: "net", 11: "file", 13: "registry", 22: "dns"}
 
 
@@ -293,6 +338,8 @@ def parse_json(o, cfg):
         return parse_native(o, cfg)
     if "event_type" in o and "timestamp" in o:
         return parse_eve(o, cfg)
+    if isinstance(o.get("transaction"), dict) and ("audit_data" in o or "messages" in o["transaction"]):
+        return parse_modsec(o, cfg)
     if "id.orig_h" in o:
         return parse_zeek(o, cfg)
     if "eventSource" in o and "eventName" in o:

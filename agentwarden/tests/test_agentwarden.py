@@ -338,6 +338,43 @@ def found(*addresses, ts=T, risk=0.8):
 ON = {"allowlist": [], "trusted_proxies": [], "enforce": {"mode": "on"}}
 
 
+class ModSecurityTests(unittest.TestCase):
+    """tests/modsecurity.jsonl: what nginx with version 3 and Apache with version 2.9 wrote for the same requests, with the CRS on."""
+
+    def setUp(self):
+        stats = Stats()
+        self.events = list(read_file(Path(__file__).with_name("modsecurity.jsonl"), Config({}), stats))
+
+    def test_both_versions_read_the_same(self):
+        self.assertEqual(len(self.events), 12)
+        a, b = ([(e.src, e.data["sid"], e.data["confidence"], e.data.get("scope")) for e in part] for part in (self.events[:6], self.events[6:]))
+        self.assertEqual(a, b)
+        self.assertEqual(a[0], ("203.0.113.9", "waf-webshell-probe-body", "high", "cyberstrikeai"))
+        self.assertEqual(a[1][1:3], ("waf-probe-markers", "high"))            # a request header: the access log does not show it
+        self.assertEqual(a[3][1:3], ("waf-framework-user-agents", "low"))     # the access log does
+        self.assertEqual(a[4][3], "behaviors")                                # alg none is not proof of one framework
+
+    def test_a_tag_typed_into_the_url_is_not_a_tag(self):
+        for e in self.events:
+            if e.src == "198.51.100.7":
+                self.assertEqual((e.data["sid"], e.data["confidence"]), ("waf-942", "low"))
+
+    def test_the_audit_log_alone_never_blocks_for_what_the_access_log_shows(self):
+        cfg = Config({})
+        line = [e for e in self.events if e.data["sid"] in ("waf-framework-user-agents", "waf-942")]
+        detector, book = Detector(cfg, PACK), Book(cfg.thresholds)
+        for e in line:
+            for s in detector.process(e):
+                book.add(s)
+        for incident in book.incidents:
+            self.assertEqual(respond.decide(incident, cfg)[0], [])
+
+    def test_odd_entries_are_dropped(self):
+        for text in ('{"transaction":{"messages":[{}],"time_stamp":"Sat Dec 26 12:48:30 2026"}}', '{"transaction":{},"audit_data":[]}',
+                     '{"transaction":{"messages":null,"time_stamp":"Sat Dec 99 12:48:30 2026"}}', '{"transaction":{"time":"x"},"audit_data":{"messages":[1]}}'):
+            self.assertIsNone(parse_line(text, Config({})), text)
+
+
 class StateTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
