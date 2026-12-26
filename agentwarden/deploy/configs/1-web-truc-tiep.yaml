@@ -1,0 +1,11 @@
+# nginx hoặc Apache nhận khách trực tiếp, không có CDN hay load balancer ở trước.
+# Chạy: agentwarden -c FILE watch /var/log/nginx/access.log      (Apache: /var/log/apache2/access.log)
+site: shop.example          # SỬA
+trusted_proxies: []         # đúng là rỗng: không có gì đứng trước
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+
+state: /var/lib/agentwarden
+enforce:
+  mode: dry-run             # đổi thành on khi đã xem nhật ký vài tuần
+  backend: nftables

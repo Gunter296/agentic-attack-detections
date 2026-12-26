@@ -1,0 +1,14 @@
+# Web chạy trong Docker, khách vào thẳng cổng của máy chủ. AgentWarden chạy trên máy chủ, KHÔNG chạy trong container.
+# Gắn thư mục log ra ngoài, ví dụ: -v /srv/web-logs:/var/log/nginx
+# Mở log xem trước: nếu mọi request đều mang một IP nội bộ kiểu 172.17.0.1 thì Docker đang che IP khách, và tool không thể phân biệt ai với ai.
+# Hay gặp với Docker rootless, Docker Desktop và khách IPv6. Khi đó dùng "network_mode: host" cho container web.
+# Chạy: agentwarden -c FILE watch /srv/web-logs/access.log
+site: shop.example          # SỬA
+trusted_proxies: []
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+
+state: /var/lib/agentwarden
+enforce:
+  mode: dry-run             # đổi thành on khi đã xem nhật ký vài tuần
+  backend: nftables

@@ -1,0 +1,27 @@
+# Theo dõi log và áp luật chặn. Bản này dành cho backend nftables, chạy bằng tài khoản riêng chỉ có quyền CAP_NET_ADMIN.
+# Với backend nginx hoặc apache: cài thêm deploy/web/agentwarden-web.conf.
+[Unit]
+Description=AgentWarden watch
+After=network-online.target nftables.service nginx.service
+Wants=network-online.target
+
+[Service]
+User=agentwarden
+Group=agentwarden
+# Quyền đọc /var/log/nginx trên Debian và Ubuntu
+SupplementaryGroups=adm
+UMask=0027
+StateDirectory=agentwarden
+StateDirectoryMode=0750
+ExecStart=/opt/agentwarden/bin/agentwarden -c /etc/agentwarden.yaml watch /var/log/nginx/access.log
+Restart=on-failure
+RestartSec=10
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
