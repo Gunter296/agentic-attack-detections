@@ -1,0 +1,12 @@
+# Máy Linux làm gateway hoặc router, có Suricata nghe lưu lượng của cả mạng phía sau.
+# Chạy: agentwarden -c FILE watch /var/log/suricata/eve.json
+home_nets: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 198.51.100.64/27]    # SỬA: thêm dải IP công cộng của bạn
+servers: [10.0.1.0/24]      # SỬA: máy chủ, để biết máy nào không nên gọi API mô hình AI
+trusted_proxies: []
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+
+state: /var/lib/agentwarden
+enforce:
+  mode: dry-run             # đổi thành on khi đã xem nhật ký vài tuần
+  backend: nftables

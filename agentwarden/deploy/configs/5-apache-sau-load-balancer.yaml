@@ -1,0 +1,11 @@
+# Apache đứng sau load balancer. Cần thêm deploy/web/apache-load-balancer.conf và một dòng Include trong từng VirtualHost.
+# Chạy: agentwarden -c FILE watch /var/log/apache2/access.log
+site: shop.example          # SỬA
+trusted_proxies: [10.0.0.0/16]      # SỬA: dải mạng của load balancer, giống trong file Apache
+allowlist:
+  - 198.51.100.7            # SỬA: IP của bạn, giám sát, đội pentest
+
+state: /var/lib/agentwarden
+enforce:
+  mode: dry-run             # đổi thành on khi đã xem nhật ký vài tuần
+  backend: apache

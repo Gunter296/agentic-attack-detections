@@ -1,6 +1,6 @@
 # WAF rules for agentic attack frameworks
 
-Ready-to-deploy rules for **Cloudflare**, **AWS WAF** and **Azure WAF** (Application Gateway and Front Door). They act on the request-side fingerprints that agentic attack frameworks leave on web applications: their user agents, probe markers in URLs, custom headers, unsigned JWT probes, and the addresses from public reporting.
+Ready-to-deploy rules for **Cloudflare**, **AWS WAF**, **Azure WAF** (Application Gateway and Front Door) and **ModSecurity** (nginx and Apache). They act on the request-side fingerprints that agentic attack frameworks leave on web applications: their user agents, probe markers in URLs, custom headers, unsigned JWT probes, and the addresses from public reporting.
 
 ## Do I need a WAF to use this repository?
 
@@ -118,18 +118,32 @@ The Application Gateway policy includes the Microsoft Default Rule Set 2.1 and t
 
 On Application Gateway, values with spaces are written as regular expressions with `\s`, because rule sets up to CRS 3.1 reject spaces in match values. Front Door accepts spaces and allows only 5 regex rules per policy, so its rules keep plain values and use a regular expression only for the two header checks. Application Gateway only matches IPv4 addresses, so the one IPv6 address is on Front Door only.
 
+## ModSecurity
+
+Files: [`modsecurity/td-agentic.conf`](modsecurity/td-agentic.conf) (rules), [`modsecurity/td-agentic-setup.conf`](modsecurity/td-agentic-setup.conf) (switches), [`modsecurity/td-agentic-ips.txt`](modsecurity/td-agentic-ips.txt) (reported addresses). The same files work on ModSecurity 2.9 with Apache and ModSecurity 3 with nginx. Coraza is untested.
+
+```
+Include /etc/modsecurity/td/td-agentic-setup.conf
+Include /etc/modsecurity/td/td-agentic.conf
+```
+
+Keep the three files in one folder and include them after `modsecurity.conf`. The rules only log until you set a switch in your copy of the setup file to 1 (`td_block`, `td_challenge`, `td_opt_in`) and `SecRuleEngine` is `On`. Every match carries a `td-agentic/<group>` tag. Rule ids are 80100 to 80183, in the range reserved for local use. The body rule needs `SecRequestBodyAccess On`. Behind a proxy, restore the client address first (`real_ip` in nginx, `mod_remoteip` in Apache).
+
+Run the OWASP Core Rule Set next to these rules: they don't replace it. A step-by-step guide in Vietnamese is in [`docs/vi/06-modsecurity.md`](../docs/vi/06-modsecurity.md).
+
 ## Keeping it current
 
 ```bash
 python3 tools/build_waf.py        # after changing signatures.yaml or iocs/indicators.csv
-python3 tests/waf/run_tests.py    # offline checks for every platform
+python3 tests/waf/run_tests.py    # offline checks for the cloud platforms
+sudo python3 tests/waf/run_modsecurity.py    # the same requests through a real nginx and Apache
 ```
 
 `as_of` in `signatures.yaml` sets the date used to drop expired addresses. Bump it with each release. Redeploy after each release. The Cloudflare list, the AWS IP sets and the Azure address rules are replaced as a whole.
 
 ## How the rules are checked
 
-CI runs all of these on every push:
+CI runs these on every push, except where noted:
 
 - **Deterministic build.** `tools/build_waf.py` must reproduce every committed file.
 - **Behavior.** `tests/waf/run_tests.py` evaluates the generated files themselves with a small evaluator per platform:
@@ -137,6 +151,7 @@ CI runs all of these on every push:
   - Every address must fire the address rule.
   - Each hand-written request in [`tests/waf/requests.yaml`](../tests/waf/requests.yaml) must fire exactly the rules it lists. Most of those requests are near misses.
   - The HTTP requests from the Suricata test flows are replayed: if Suricata fires a mirrored SID, the WAF rule must fire, and Suricata near misses must not fire a block-tier rule.
+- **ModSecurity is not part of the CI run.** `tests/waf/run_modsecurity.py` sends the signature and hand-written requests through both engines and compares the audit log and the status. Run it after changing `signatures.yaml`.
 - **Limits and schemas:**
   - Cloudflare: expression length, plan fit and allowed actions.
   - AWS: capacity, regex length, no grouping syntax in a regex, and the JSON checked against the wafv2 API model from botocore. `cfn-lint` checks the CloudFormation template.
